@@ -42,7 +42,7 @@ import de.robv.android.xposed.callbacks.XC_LoadPackage;
 public class HideHandleModule implements IXposedHookLoadPackage {
 
     private static final String TAG = "HideHandle";
-    private static final String LAUNCHER = "com.google.android.apps.nexuslauncher";
+    private static final String LAUNCHER = "com.nothing.launcher";
     private static final String HANDLE_VIEW = "com.android.launcher3.taskbar.StashedHandleView";
 
     @Override
