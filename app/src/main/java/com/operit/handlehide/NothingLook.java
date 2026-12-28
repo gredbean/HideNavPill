@@ -4,7 +4,12 @@ import android.app.Activity;
 import android.content.res.ColorStateList;
 import android.content.res.Resources;
 import android.content.res.TypedArray;
+import android.graphics.Canvas;
 import android.graphics.Color;
+import android.graphics.ColorMatrixColorFilter;
+import android.graphics.Paint;
+import android.graphics.Rect;
+import android.graphics.drawable.Drawable;
 import android.view.Window;
 import android.view.WindowInsets;
 import android.view.WindowInsetsController;
@@ -14,6 +19,7 @@ import java.util.Map;
 
 import de.robv.android.xposed.XC_MethodHook;
 import de.robv.android.xposed.XposedBridge;
+import de.robv.android.xposed.XposedHelpers;
 import de.robv.android.xposed.callbacks.XC_LoadPackage;
 
 /** Warm white glyphs, clear backgrounds, no status bar on the Nothing home screen. */
@@ -71,7 +77,76 @@ public final class NothingLook {
     public static void apply(XC_LoadPackage.LoadPackageParam lpparam) {
         hookColors();
         hookStatusBar();
+        try {
+            hookIcons(lpparam.classLoader);
+        } catch (Throwable t) {
+            XposedBridge.log(TAG + ": icon hook failed: " + t);
+        }
+        try {
+            hookFolders(lpparam.classLoader);
+        } catch (Throwable t) {
+            XposedBridge.log(TAG + ": folder hook failed: " + t);
+        }
         XposedBridge.log(TAG + ": loaded in " + lpparam.packageName);
+    }
+
+    /** Dark pixels become clear, bright pixels become warm white. */
+    private static Paint warmPaint() {
+        float cut = 60f;                    // anything darker than this disappears
+        float gain = 255f / (255f - cut);
+        float[] m = {
+                0, 0, 0, 0, Color.red(WARM),
+                0, 0, 0, 0, Color.green(WARM),
+                0, 0, 0, 0, Color.blue(WARM),
+                0.299f * gain, 0.587f * gain, 0.114f * gain, 0, -cut * gain,
+        };
+        Paint paint = new Paint();
+        paint.setColorFilter(new ColorMatrixColorFilter(m));
+        return paint;
+    }
+
+    private static void hookIcons(ClassLoader loader) {
+        Class<?> icon = XposedHelpers.findClass(
+                "com.android.launcher3.icons.FastBitmapDrawable", loader);
+        final Paint paint = warmPaint();
+        final ThreadLocal<Boolean> busy = new ThreadLocal<>();
+        int n = XposedBridge.hookAllMethods(icon, "draw", new XC_MethodHook() {
+            @Override
+            protected void beforeHookedMethod(MethodHookParam param) {
+                if (busy.get() != null) return; // already inside a recoloured layer
+                Canvas canvas = (Canvas) param.args[0];
+                Rect b = ((Drawable) param.thisObject).getBounds();
+                busy.set(true);
+                int save = canvas.saveLayer(b.left, b.top, b.right, b.bottom, paint);
+                canvas.drawColor(Color.BLACK); // so soft edges fade out correctly
+                param.setObjectExtra("save", save);
+            }
+
+            @Override
+            protected void afterHookedMethod(MethodHookParam param) {
+                Object save = param.getObjectExtra("save");
+                if (save == null) return;
+                ((Canvas) param.args[0]).restoreToCount((Integer) save);
+                busy.remove();
+            }
+        }).size();
+        XposedBridge.log(TAG + ": icon draw methods hooked: " + n);
+    }
+
+    private static void hookFolders(ClassLoader loader) {
+        Class<?> bg = XposedHelpers.findClass(
+                "com.android.launcher3.folder.PreviewBackground", loader);
+        XC_MethodHook skip = new XC_MethodHook() {
+            @Override
+            protected void beforeHookedMethod(MethodHookParam param) {
+                param.setResult(null);
+            }
+        };
+        int n = 0;
+        for (String name : new String[] {"drawBackground", "drawBackgroundStroke", "drawShadow"}) {
+            n += XposedBridge.hookAllMethods(bg, name, skip).size();
+        }
+        XposedBridge.log(TAG + ": folder background methods hooked: " + n);
     }
 
     private static void hookColors() {
