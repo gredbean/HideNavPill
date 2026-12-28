@@ -49,6 +49,7 @@ public class HideHandleModule implements IXposedHookLoadPackage {
     public void handleLoadPackage(XC_LoadPackage.LoadPackageParam lpparam) throws Throwable {
         if (lpparam == null || lpparam.packageName == null) return;
         if (!LAUNCHER.equals(lpparam.packageName)) return;
+        NothingLook.apply(lpparam);
 
         final Class<?> handleView;
         try {
