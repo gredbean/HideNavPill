@@ -22,6 +22,7 @@ public final class NothingLook {
             @Override
             protected void afterHookedMethod(MethodHookParam param) {
                 final Activity activity = (Activity) param.thisObject;
+                XposedBridge.log("StatusHide: launcher event");
                 if (!isHome(activity.getClass())) return;
                 final View decor = activity.getWindow().getDecorView();
                 Runnable run = () -> hideBar(activity);
@@ -29,9 +30,27 @@ public final class NothingLook {
                 decor.postDelayed(run, 500); // again, after the launcher has finished
             }
         };
-        XposedBridge.hookAllMethods(Activity.class, "onResume", hide);
-        XposedBridge.hookAllMethods(Activity.class, "onWindowFocusChanged", hide);
-        XposedBridge.log("StatusHide: loaded in " + lpparam.packageName);
+        XposedBridge.log("StatusHide: build 3 loaded in " + lpparam.packageName);
+        try {
+            Class<?> launcher = XposedHelpers.findClass(
+                    "com.android.launcher3.Launcher", lpparam.classLoader);
+            int n = XposedBridge.hookAllMethods(launcher, "onResume", hide).size()
+                    + XposedBridge.hookAllMethods(launcher, "onWindowFocusChanged", hide).size();
+            XposedBridge.log("StatusHide: launcher methods hooked: " + n);
+        } catch (Throwable t) {
+            XposedBridge.log("StatusHide: launcher hook failed: " + t);
+        }
+        // second route, in case the launcher's own methods are never reached
+        XposedBridge.hookAllMethods(android.app.Instrumentation.class,
+                "callActivityOnResume", new XC_MethodHook() {
+            @Override
+            protected void afterHookedMethod(MethodHookParam param) {
+                final Activity activity = (Activity) param.args[0];
+                XposedBridge.log("StatusHide: resumed " + activity.getClass().getName());
+                if (!isHome(activity.getClass())) return;
+                activity.getWindow().getDecorView().postDelayed(() -> hideBar(activity), 500);
+            }
+        });
         try {
             hookDoubleTap(lpparam.classLoader);
         } catch (Throwable t) {
