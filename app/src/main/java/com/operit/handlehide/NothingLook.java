@@ -4,8 +4,10 @@ import android.app.Activity;
 import android.view.GestureDetector;
 import android.view.MotionEvent;
 import android.view.View;
+import android.view.Window;
 import android.view.WindowInsets;
 import android.view.WindowInsetsController;
+import android.view.WindowManager;
 
 import de.robv.android.xposed.XC_MethodHook;
 import de.robv.android.xposed.XposedBridge;
@@ -19,13 +21,12 @@ public final class NothingLook {
         XC_MethodHook hide = new XC_MethodHook() {
             @Override
             protected void afterHookedMethod(MethodHookParam param) {
-                Activity activity = (Activity) param.thisObject;
+                final Activity activity = (Activity) param.thisObject;
                 if (!isHome(activity.getClass())) return;
-                WindowInsetsController c = activity.getWindow().getInsetsController();
-                if (c == null) return;
-                c.setSystemBarsBehavior(
-                        WindowInsetsController.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE);
-                c.hide(WindowInsets.Type.statusBars());
+                final View decor = activity.getWindow().getDecorView();
+                Runnable run = () -> hideBar(activity);
+                decor.post(run);
+                decor.postDelayed(run, 500); // again, after the launcher has finished
             }
         };
         XposedBridge.hookAllMethods(Activity.class, "onResume", hide);
@@ -76,7 +77,21 @@ public final class NothingLook {
         }).start();
     }
 
+    @SuppressWarnings("deprecation")
+    private static void hideBar(Activity activity) {
+        Window window = activity.getWindow();
+        window.addFlags(WindowManager.LayoutParams.FLAG_FULLSCREEN);
+        WindowInsetsController c = window.getInsetsController();
+        if (c != null) {
+            c.setSystemBarsBehavior(
+                    WindowInsetsController.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE);
+            c.hide(WindowInsets.Type.statusBars());
+        }
+        XposedBridge.log("StatusHide: hid bar on " + activity.getClass().getName());
+    }
+
     private static boolean isHome(Class<?> c) {
+        if (c.getName().endsWith("Launcher")) return true;
         for (; c != null; c = c.getSuperclass()) {
             if ("com.android.launcher3.Launcher".equals(c.getName())) return true;
         }
