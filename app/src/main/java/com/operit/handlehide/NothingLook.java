@@ -51,6 +51,7 @@ public final class NothingLook {
                 activity.getWindow().getDecorView().postDelayed(() -> hideBar(activity), 500);
             }
         });
+        IconPacks.apply(lpparam.classLoader);
         try {
             hookDoubleTap(lpparam.classLoader);
         } catch (Throwable t) {
@@ -79,6 +80,7 @@ public final class NothingLook {
                             });
                 }
                 detector.onTouchEvent((MotionEvent) param.args[1]);
+                IconPacks.onTouch(view, (MotionEvent) param.args[1]);
             }
         }).size();
         XposedBridge.log("StatusHide: double tap methods hooked: " + n);
