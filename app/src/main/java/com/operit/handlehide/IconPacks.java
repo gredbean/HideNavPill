@@ -228,9 +228,13 @@ final class IconPacks {
         }
         if (d == null) d = convert(shown[side]);
         d.setBounds(shown[side].getBounds());
+        // remember the pair, so the original is swapped out whenever it comes back
+        XposedHelpers.setAdditionalInstanceField(view, SWAP, new Drawable[] {shown[side], d});
         shown[side] = d;
         view.setCompoundDrawables(shown[0], shown[1], shown[2], shown[3]);
     }
+
+    private static final String SWAP = "hnp_swap";
 
     private static void hookShortcuts(ClassLoader loader) {
         Class<?> bubble = XposedHelpers.findClass("com.android.launcher3.BubbleTextView", loader);
@@ -238,6 +242,12 @@ final class IconPacks {
         for (Method m : bubble.getDeclaredMethods()) {
             if (!m.getName().startsWith("applyFrom") || m.getParameterTypes().length == 0) continue;
             XposedBridge.hookMethod(m, new XC_MethodHook() {
+                @Override
+                protected void beforeHookedMethod(MethodHookParam param) {
+                    // the view may be reused for another item
+                    XposedHelpers.removeAdditionalInstanceField(param.thisObject, SWAP);
+                }
+
                 @Override
                 protected void afterHookedMethod(MethodHookParam param) {
                     try {
@@ -249,6 +259,20 @@ final class IconPacks {
             });
             n++;
         }
+        XposedBridge.hookAllMethods(TextView.class, "setCompoundDrawables", new XC_MethodHook() {
+            @Override
+            protected void beforeHookedMethod(MethodHookParam param) {
+                Object pair = XposedHelpers.getAdditionalInstanceField(param.thisObject, SWAP);
+                if (pair == null) return;
+                Drawable[] swap = (Drawable[]) pair;
+                for (int i = 0; i < param.args.length; i++) {
+                    if (param.args[i] == swap[0]) {
+                        swap[1].setBounds(swap[0].getBounds());
+                        param.args[i] = swap[1];
+                    }
+                }
+            }
+        });
         XposedBridge.log("IconPacks: shortcut methods hooked: " + n);
     }
 
