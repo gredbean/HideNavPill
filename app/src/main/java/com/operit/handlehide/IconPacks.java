@@ -16,6 +16,7 @@ import android.content.res.Resources;
 import android.graphics.Bitmap;
 import android.graphics.Canvas;
 import android.graphics.Color;
+import android.graphics.Picture;
 import android.graphics.Rect;
 import android.graphics.drawable.AdaptiveIconDrawable;
 import android.graphics.drawable.BitmapDrawable;
@@ -162,8 +163,9 @@ final class IconPacks {
     private static Drawable convert(Drawable src) {
         final int s = 192;
         final int full = s * 3 / 2; // adaptive layers are 1.5x the visible area
-        Bitmap bmp = Bitmap.createBitmap(full, full, Bitmap.Config.ARGB_8888);
-        Canvas canvas = new Canvas(bmp);
+        // a Picture can draw bitmaps kept in graphics memory, a plain Canvas cannot
+        Picture picture = new Picture();
+        Canvas canvas = picture.beginRecording(full, full);
         Rect old = src.copyBounds();
         int sampleX = full / 2, sampleY;
         if (src instanceof AdaptiveIconDrawable) {
@@ -180,7 +182,9 @@ final class IconPacks {
             src.draw(canvas);
             sampleY = (full - size) / 2 + size / 10;
         }
+        picture.endRecording();
         src.setBounds(old);
+        Bitmap bmp = Bitmap.createBitmap(picture, full, full, Bitmap.Config.ARGB_8888);
 
         int[] px = new int[full * full];
         bmp.getPixels(px, 0, full, 0, 0, full, full);
@@ -197,8 +201,8 @@ final class IconPacks {
             }
             px[i] = (alpha << 24) | (glyphColor & 0x00FFFFFF);
         }
-        bmp.setPixels(px, 0, full, 0, 0, full, full);
-        return new Converted(new BitmapDrawable(app.getResources(), bmp));
+        Bitmap out = Bitmap.createBitmap(px, full, full, Bitmap.Config.ARGB_8888);
+        return new Converted(new BitmapDrawable(app.getResources(), out));
     }
 
     /** Website and settings shortcuts: swap the icon on the view that shows it. */
