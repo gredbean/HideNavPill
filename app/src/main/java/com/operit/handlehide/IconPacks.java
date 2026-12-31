@@ -2,6 +2,7 @@ package com.operit.handlehide;
 
 import android.app.AlertDialog;
 import android.app.Application;
+import android.app.WallpaperManager;
 import android.content.ComponentName;
 import android.content.Context;
 import android.content.Intent;
@@ -12,19 +13,31 @@ import android.content.pm.PackageItemInfo;
 import android.content.pm.PackageManager;
 import android.content.pm.ResolveInfo;
 import android.content.res.Resources;
+import android.graphics.Bitmap;
+import android.graphics.Canvas;
+import android.graphics.Color;
+import android.graphics.Rect;
+import android.graphics.drawable.AdaptiveIconDrawable;
+import android.graphics.drawable.BitmapDrawable;
+import android.graphics.drawable.ColorDrawable;
 import android.graphics.drawable.Drawable;
+import android.os.Handler;
+import android.os.Looper;
 import android.os.Process;
 import android.view.MotionEvent;
 import android.view.View;
+import android.widget.TextView;
 
 import org.xmlpull.v1.XmlPullParser;
 import org.xmlpull.v1.XmlPullParserFactory;
 
 import java.io.InputStream;
+import java.lang.reflect.Method;
 import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 
 import de.robv.android.xposed.XC_MethodHook;
@@ -49,22 +62,190 @@ final class IconPacks {
             protected void beforeHookedMethod(MethodHookParam param) {
                 app = (Application) param.args[0];
                 load();
+                try {
+                    watchWallpaper();
+                } catch (Throwable t) {
+                    XposedBridge.log("IconPacks: wallpaper watch failed: " + t);
+                }
             }
         });
+        try {
+            hookShortcuts(loader);
+        } catch (Throwable t) {
+            XposedBridge.log("IconPacks: shortcut hook failed: " + t);
+        }
         try {
             Class<?> provider = XposedHelpers.findClass(
                     "com.android.launcher3.icons.IconProvider", loader);
             int n = XposedBridge.hookAllMethods(provider, "getIcon", new XC_MethodHook() {
                 @Override
                 protected void afterHookedMethod(MethodHookParam param) {
+                    Object r = param.getResult();
+                    if (packRes == null || r instanceof Converted || !(r instanceof Drawable)) return;
+                    if (!hasApp(param.args)) return;
                     Drawable d = find(param.args);
-                    if (d != null) param.setResult(d);
+                    try {
+                        param.setResult(d != null ? d : convert((Drawable) r));
+                    } catch (Throwable t) {
+                        XposedBridge.log("IconPacks: convert failed: " + t);
+                    }
                 }
             }).size();
             XposedBridge.log("IconPacks: getIcon methods hooked: " + n);
         } catch (Throwable t) {
             XposedBridge.log("IconPacks: hook failed: " + t);
         }
+    }
+
+    private static int plateColor = 0xFF303030;
+    private static int glyphColor = 0xFFC6C6C6;
+
+    private static final class Converted extends AdaptiveIconDrawable {
+        Converted(Drawable glyph) {
+            super(new ColorDrawable(plateColor), glyph);
+        }
+    }
+
+    /** Takes the plate and glyph colours from one of the pack's own icons. */
+    private static void sampleColors() {
+        int id = 0;
+        for (String n : new String[] {"settings", "camera", "phone", "clock"}) {
+            id = packRes.getIdentifier(n, "drawable", pack);
+            if (id != 0) break;
+        }
+        if (id == 0) return;
+        Drawable d = packRes.getDrawable(id, null);
+        if (!(d instanceof AdaptiveIconDrawable)) return;
+        AdaptiveIconDrawable icon = (AdaptiveIconDrawable) d;
+        if (icon.getBackground() == null || icon.getForeground() == null) return;
+        Bitmap bmp = Bitmap.createBitmap(192, 192, Bitmap.Config.ARGB_8888);
+        Canvas canvas = new Canvas(bmp);
+        icon.setBounds(0, 0, 192, 192);
+        icon.getBackground().draw(canvas);
+        int plate = bmp.getPixel(96, 96);
+        bmp.eraseColor(0);
+        icon.getForeground().draw(canvas);
+        int glyph = 0;
+        int[] px = new int[192 * 192];
+        bmp.getPixels(px, 0, 192, 0, 0, 192, 192);
+        for (int c : px) {
+            if (Color.alpha(c) > Color.alpha(glyph)) glyph = c;
+        }
+        if (Color.alpha(plate) > 0) plateColor = plate;
+        if (Color.alpha(glyph) > 0) glyphColor = glyph;
+    }
+
+    private static void watchWallpaper() {
+        app.getSystemService(WallpaperManager.class).addOnColorsChangedListener(
+                (colors, which) -> {
+                    if ((which & WallpaperManager.FLAG_SYSTEM) == 0) return;
+                    // give the system a moment to apply the new palette first
+                    new Handler(Looper.getMainLooper()).postDelayed(IconPacks::refresh, 3000);
+                }, new Handler(Looper.getMainLooper()));
+    }
+
+    /** Drops the icon cache and restarts the launcher. */
+    private static void refresh() {
+        app.deleteDatabase("app_icons.db");
+        app.createDeviceProtectedStorageContext().deleteDatabase("app_icons.db");
+        Process.killProcess(Process.myPid()); // the launcher restarts itself
+    }
+
+    private static boolean hasApp(Object[] args) {
+        for (Object a : args) {
+            if (a instanceof LauncherActivityInfo || a instanceof PackageItemInfo) return true;
+        }
+        return false;
+    }
+
+    /** Redraws any icon as a light glyph on the grey plate. */
+    private static Drawable convert(Drawable src) {
+        final int s = 192;
+        final int full = s * 3 / 2; // adaptive layers are 1.5x the visible area
+        Bitmap bmp = Bitmap.createBitmap(full, full, Bitmap.Config.ARGB_8888);
+        Canvas canvas = new Canvas(bmp);
+        Rect old = src.copyBounds();
+        int sampleX = full / 2, sampleY;
+        if (src instanceof AdaptiveIconDrawable) {
+            AdaptiveIconDrawable icon = (AdaptiveIconDrawable) src;
+            canvas.translate(s / 4f, s / 4f);
+            icon.setBounds(0, 0, s, s);
+            if (icon.getBackground() != null) icon.getBackground().draw(canvas);
+            if (icon.getForeground() != null) icon.getForeground().draw(canvas);
+            sampleY = s / 4 + s / 10;
+        } else {
+            int size = s * 3 / 4;
+            canvas.translate((full - size) / 2f, (full - size) / 2f);
+            src.setBounds(0, 0, size, size);
+            src.draw(canvas);
+            sampleY = (full - size) / 2 + size / 10;
+        }
+        src.setBounds(old);
+
+        int[] px = new int[full * full];
+        bmp.getPixels(px, 0, full, 0, 0, full, full);
+        int bg = px[sampleY * full + sampleX];
+        boolean plate = Color.alpha(bg) > 128;
+        for (int i = 0; i < px.length; i++) {
+            int c = px[i];
+            int alpha = Color.alpha(c);
+            if (plate) {
+                int diff = Math.max(Math.abs(Color.red(c) - Color.red(bg)),
+                        Math.max(Math.abs(Color.green(c) - Color.green(bg)),
+                                Math.abs(Color.blue(c) - Color.blue(bg))));
+                alpha = alpha * Math.min(255, diff * 2) / 255;
+            }
+            px[i] = (alpha << 24) | (glyphColor & 0x00FFFFFF);
+        }
+        bmp.setPixels(px, 0, full, 0, 0, full, full);
+        return new Converted(new BitmapDrawable(app.getResources(), bmp));
+    }
+
+    /** Website and settings shortcuts: swap the icon on the view that shows it. */
+    private static void restyle(TextView view, Object info) {
+        if (packRes == null) return;
+        int type = XposedHelpers.getIntField(info, "itemType");
+        if (type != 1 && type != 6) return; // 1 and 6 are the shortcut types
+        Drawable[] shown = view.getCompoundDrawables();
+        int side = shown[1] != null ? 1 : 0;
+        if (shown[side] == null) return;
+
+        CharSequence title = (CharSequence) XposedHelpers.getObjectField(info, "title");
+        String label = title == null ? "" : title.toString().toLowerCase(Locale.ROOT).trim();
+        String name = label.replaceAll("[^a-z0-9]+", "_").replaceAll("^_+|_+$", "");
+        Drawable d = null;
+        String[] tries = {name, name.replace("_", ""), name.split("_")[0]};
+        for (String t : tries) {
+            int id = t.isEmpty() ? 0 : packRes.getIdentifier(t, "drawable", pack);
+            if (id != 0) {
+                d = packRes.getDrawable(id, null);
+                break;
+            }
+        }
+        if (d == null) d = convert(shown[side]);
+        d.setBounds(shown[side].getBounds());
+        shown[side] = d;
+        view.setCompoundDrawables(shown[0], shown[1], shown[2], shown[3]);
+    }
+
+    private static void hookShortcuts(ClassLoader loader) {
+        Class<?> bubble = XposedHelpers.findClass("com.android.launcher3.BubbleTextView", loader);
+        int n = 0;
+        for (Method m : bubble.getDeclaredMethods()) {
+            if (!m.getName().startsWith("applyFrom") || m.getParameterTypes().length == 0) continue;
+            XposedBridge.hookMethod(m, new XC_MethodHook() {
+                @Override
+                protected void afterHookedMethod(MethodHookParam param) {
+                    try {
+                        restyle((TextView) param.thisObject, param.args[0]);
+                    } catch (Throwable t) {
+                        XposedBridge.log("IconPacks: shortcut failed: " + t);
+                    }
+                }
+            });
+            n++;
+        }
+        XposedBridge.log("IconPacks: shortcut methods hooked: " + n);
     }
 
     private static SharedPreferences prefs() {
@@ -97,6 +278,7 @@ final class IconPacks {
                 byComponent.put(c, d);
                 byPackage.put(c.substring(0, slash), d);
             }
+            sampleColors();
             XposedBridge.log("IconPacks: " + pack + ", entries: " + byComponent.size());
         } catch (Throwable t) {
             XposedBridge.log("IconPacks: could not load " + pack + ": " + t);
@@ -152,9 +334,7 @@ final class IconPacks {
                 .setTitle("Icon pack")
                 .setItems(found.values().toArray(new CharSequence[0]), (dialog, i) -> {
                     prefs().edit().putString("pack", ids.get(i)).commit();
-                    app.deleteDatabase("app_icons.db");
-                    app.createDeviceProtectedStorageContext().deleteDatabase("app_icons.db");
-                    Process.killProcess(Process.myPid()); // the launcher restarts itself
+                    refresh();
                 })
                 .show();
     }
