@@ -3,6 +3,7 @@ package com.operit.handlehide;
 import android.app.AlertDialog;
 import android.app.Application;
 import android.app.WallpaperManager;
+import android.content.ComponentCallbacks;
 import android.content.ComponentName;
 import android.content.Context;
 import android.content.Intent;
@@ -12,6 +13,7 @@ import android.content.pm.LauncherActivityInfo;
 import android.content.pm.PackageItemInfo;
 import android.content.pm.PackageManager;
 import android.content.pm.ResolveInfo;
+import android.content.res.Configuration;
 import android.content.res.Resources;
 import android.graphics.Bitmap;
 import android.graphics.Canvas;
@@ -65,6 +67,7 @@ final class IconPacks {
                 load();
                 try {
                     watchWallpaper();
+                    watchTheme();
                 } catch (Throwable t) {
                     XposedBridge.log("IconPacks: wallpaper watch failed: " + t);
                 }
@@ -109,31 +112,81 @@ final class IconPacks {
 
     /** Takes the plate and glyph colours from one of the pack's own icons. */
     private static void sampleColors() {
-        int id = 0;
-        for (String n : new String[] {"settings", "camera", "phone", "clock"}) {
-            id = packRes.getIdentifier(n, "drawable", pack);
-            if (id != 0) break;
+        // fallback if no icon can be read: follow the light or dark theme
+        boolean dark = night(app.getResources().getConfiguration());
+        plateColor = dark ? 0xFF303030 : 0xFFE8E8E8;
+        glyphColor = dark ? 0xFFC6C6C6 : 0xFF303030;
+        for (String n : new String[] {"settings", "camera", "phone", "clock", "calculator"}) {
+            int id = packRes.getIdentifier(n, "drawable", pack);
+            if (id == 0) continue;
+            try {
+                if (sample(packRes.getDrawable(id, null))) {
+                    XposedBridge.log("IconPacks: colours from " + n + ": "
+                            + Integer.toHexString(plateColor) + " "
+                            + Integer.toHexString(glyphColor) + ", dark=" + dark);
+                    return;
+                }
+            } catch (Throwable t) {
+                XposedBridge.log("IconPacks: sampling " + n + " failed: " + t);
+            }
         }
-        if (id == 0) return;
-        Drawable d = packRes.getDrawable(id, null);
-        if (!(d instanceof AdaptiveIconDrawable)) return;
-        AdaptiveIconDrawable icon = (AdaptiveIconDrawable) d;
-        if (icon.getBackground() == null || icon.getForeground() == null) return;
-        Bitmap bmp = Bitmap.createBitmap(192, 192, Bitmap.Config.ARGB_8888);
-        Canvas canvas = new Canvas(bmp);
-        icon.setBounds(0, 0, 192, 192);
-        icon.getBackground().draw(canvas);
-        int plate = bmp.getPixel(96, 96);
-        bmp.eraseColor(0);
-        icon.getForeground().draw(canvas);
-        int glyph = 0;
-        int[] px = new int[192 * 192];
-        bmp.getPixels(px, 0, 192, 0, 0, 192, 192);
-        for (int c : px) {
-            if (Color.alpha(c) > Color.alpha(glyph)) glyph = c;
+        XposedBridge.log("IconPacks: using fallback colours, dark=" + dark);
+    }
+
+    private static boolean sample(Drawable d) {
+        final int s = 192;
+        Picture picture = new Picture();
+        Canvas canvas = picture.beginRecording(s, s);
+        d.setBounds(0, 0, s, s);
+        d.draw(canvas);
+        picture.endRecording();
+        Bitmap bmp = Bitmap.createBitmap(picture, s, s, Bitmap.Config.ARGB_8888);
+        int plate = bmp.getPixel(s / 2, s / 10);
+        if (Color.alpha(plate) < 250) return false;
+        int glyph = plate, best = 0;
+        for (int y = s / 4; y < s * 3 / 4; y++) {
+            for (int x = s / 4; x < s * 3 / 4; x++) {
+                int c = bmp.getPixel(x, y);
+                int diff = Math.abs(Color.red(c) - Color.red(plate))
+                        + Math.abs(Color.green(c) - Color.green(plate))
+                        + Math.abs(Color.blue(c) - Color.blue(plate));
+                if (Color.alpha(c) >= 250 && diff > best) {
+                    best = diff;
+                    glyph = c;
+                }
+            }
         }
-        if (Color.alpha(plate) > 0) plateColor = plate;
-        if (Color.alpha(glyph) > 0) glyphColor = glyph;
+        if (best < 40) return false;
+        plateColor = plate;
+        glyphColor = glyph;
+        return true;
+    }
+
+    private static boolean night(Configuration c) {
+        return (c.uiMode & Configuration.UI_MODE_NIGHT_MASK) == Configuration.UI_MODE_NIGHT_YES;
+    }
+
+    /** Rebuilds the icons when the light or dark theme changes. */
+    private static void watchTheme() {
+        final boolean dark = night(app.getResources().getConfiguration());
+        // the theme may have changed while the launcher was not running
+        if (prefs().getBoolean("dark", dark) != dark) {
+            app.deleteDatabase("app_icons.db");
+            app.createDeviceProtectedStorageContext().deleteDatabase("app_icons.db");
+        }
+        prefs().edit().putBoolean("dark", dark).commit();
+        app.registerComponentCallbacks(new ComponentCallbacks() {
+            @Override
+            public void onConfigurationChanged(Configuration c) {
+                if (night(c) == dark) return;
+                prefs().edit().putBoolean("dark", night(c)).commit();
+                new Handler(Looper.getMainLooper()).postDelayed(IconPacks::refresh, 1500);
+            }
+
+            @Override
+            public void onLowMemory() {
+            }
+        });
     }
 
     private static void watchWallpaper() {
